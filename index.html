@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PulseGuard — Serverless Uptime Monitor</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --card: #131b33;
+      --text: #eef2ff;
+      --muted: #9aa7cc;
+      --accent: #4f8cff;
+      --ok: #22c55e;
+      --warn: #eab308;
+      --bad: #ef4444;
+      --border: #253257;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .wrap { max-width: 960px; margin: 0 auto; }
+    h1 { margin: 0 0 6px; font-size: 28px; }
+    .sub { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+    input {
+      flex: 1 1 220px; padding: 11px 13px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+    }
+    button {
+      padding: 11px 16px; border-radius: 8px; border: 0; cursor: pointer;
+      background: var(--accent); color: #fff; font-weight: 600;
+    }
+    button.secondary { background: #223055; }
+    button.danger { background: #7f1d1d; padding: 7px 11px; font-size: 12px; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .label { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+    .val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; }
+    th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); font-size: 14px; }
+    th { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+    .badge { padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .UP { background: rgba(34,197,94,.18); color: #86efac; }
+    .DEGRADED { background: rgba(234,179,8,.18); color: #fde047; }
+    .DOWN { background: rgba(239,68,68,.2); color: #fca5a5; }
+    .msg { color: var(--muted); font-size: 13px; min-height: 20px; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>PulseGuard</h1>
+    <p class="sub">Serverless Uptime &amp; Latency Monitor · Lambda + DynamoDB + EventBridge + CloudWatch + SNS</p>
+
+    <form class="row" id="addForm">
+      <input id="nameInput" type="text" placeholder="Service name (e.g., AWS Status)" />
+      <input id="urlInput" type="text" placeholder="URL (e.g., https://health.aws.amazon.com)" required />
+      <button type="submit">Add Monitor</button>
+      <button type="button" class="secondary" id="checkBtn">Run Check Now</button>
+      <button type="button" class="secondary" id="refreshBtn">Refresh</button>
+    </form>
+
+    <div class="msg" id="msg"></div>
+
+    <div class="stats">
+      <div class="card"><div class="label">Total Monitors</div><div class="val" id="statTotal">0</div></div>
+      <div class="card"><div class="label">Up</div><div class="val" id="statUp" style="color:var(--ok)">0</div></div>
+      <div class="card"><div class="label">Down / Degraded</div><div class="val" id="statIssue" style="color:var(--bad)">0</div></div>
+      <div class="card"><div class="label">Avg Latency</div><div class="val" id="statLatency">0 ms</div></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Status</th>
+          <th>HTTP</th>
+          <th>Latency</th>
+          <th>Last Checked</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const API_URL = "YOUR_LAMBDA_FUNCTION_URL_HERE";
+    const msgEl = document.getElementById("msg");
+
+    function setMsg(text) { msgEl.textContent = text; }
+
+    function render(monitors) {
+      const tbody = document.getElementById("rows");
+      const total = monitors.length;
+      const up = monitors.filter(m => m.status === "UP").length;
+      const issue = total - up;
+      const avg = total
+        ? Math.round(monitors.reduce((s, m) => s + Number(m.latencyMs || 0), 0) / total)
+        : 0;
+
+      document.getElementById("statTotal").textContent = total;
+      document.getElementById("statUp").textContent = up;
+      document.getElementById("statIssue").textContent = issue;
+      document.getElementById("statLatency").textContent = avg + " ms";
+
+      if (!total) {
+        tbody.innerHTML = '<tr><td colspan="6" style="color:#9aa7cc">No monitors yet. Add a URL above.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = monitors.map(m => {
+        const st = m.status || "UNKNOWN";
+        const checked = m.lastChecked ? new Date(m.lastChecked).toLocaleTimeString() : "-";
+        return `
+          <tr>
+            <td><strong>${escapeHtml(m.name || m.monitorId)}</strong><br><small style="color:#9aa7cc">${escapeHtml(m.url || "")}</small></td>
+            <td><span class="badge ${escapeHtml(st)}">${escapeHtml(st)}</span></td>
+            <td>${m.statusCode ?? "-"}</td>
+            <td>${m.latencyMs ?? 0} ms</td>
+            <td>${escapeHtml(checked)}</td>
+            <td><button class="danger" onclick="removeMonitor('${escapeHtml(m.monitorId)}')">Delete</button></td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    async function callApi(options = {}) {
+      if (!API_URL || API_URL.includes("YOUR_LAMBDA_FUNCTION_URL_HERE")) {
+        setMsg("Set API_URL in index.html to your Lambda Function URL first.");
+        return null;
+      }
+      const res = await fetch(API_URL, options);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadMonitors() {
+      try {
+        setMsg("Loading monitors...");
+        const data = await callApi({ method: "GET" });
+        if (data) {
+          render(data.monitors || []);
+          setMsg("Synced.");
+        }
+      } catch (err) {
+        setMsg("Error: " + err.message);
+      }
+    }
+
+    document.getElementById("addForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("nameInput").value.trim();
+      const url = document.getElementById("urlInput").value.trim();
+      try {
+        setMsg("Adding & checking URL...");
+        const data = await callApi({
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, url }),
+        });
+        if (data) {
+          document.getElementById("nameInput").value = "";
+          document.getElementById("urlInput").value = "";
+          render(data.monitors || []);
+          setMsg("Monitor added.");
+        }
+      } catch (err) {
+        setMsg("Error: " + err.message);
+      }
+    });
+
+    document.getElementById("checkBtn").addEventListener("click", async () => {
+      try {
+        setMsg("Running checks across all monitors...");
+        const data = await callApi({
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "check" }),
+        });
+        if (data) {
+          render(data.monitors || []);
+          setMsg("Check complete.");
+        }
+      } catch (err) {
+        setMsg("Error: " + err.message);
+      }
+    });
+
+    async function removeMonitor(monitorId) {
+      try {
+        setMsg("Deleting monitor...");
+        const data = await callApi({
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "delete", monitorId }),
+        });
+        if (data) await loadMonitors();
+      } catch (err) {
+        setMsg("Error: " + err.message);
+      }
+    }
+
+    document.getElementById("refreshBtn").addEventListener("click", loadMonitors);
+    loadMonitors();
+  </script>
+</body>
+</html>
