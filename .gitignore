@@ -1,0 +1,29 @@
+---
+
+### `.gitignore`
+```gitignore
+# Build & deployment artifacts
+function.zip
+*.zip
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Environment variables & local secrets
+.env
+.env.*
+*.pem
+*.key
+
+# AWS local config / credentials
+.aws/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
